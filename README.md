@@ -92,6 +92,7 @@ All keys live under the `dsh-telegram` row's `config` (patch layer; later layers
 | `provider` | string | — | Provider route for created agents (falls back to profile default). |
 | `model` | string | — | Model for created agents (falls back to profile default). |
 | `cwd` | string | `process.cwd()` | Working directory for created agent sessions. |
+| `agentPreset` | string | deployment default (e.g. `standard`) | Agent preset composed for created agents; decides the tool catalog (bash, web search, skills, …). Absent uses the profile/user default. |
 | `pollTimeoutSeconds` | number | `25` | Long-poll timeout for `getUpdates` (Telegram max 50). |
 
 ## Permissions & data
@@ -110,6 +111,7 @@ All keys live under the `dsh-telegram` row's `config` (patch layer; later layers
 | `⛔ You are not authorized` | Your user id is not in `allowedUserIds` | Add your id; restart dsh |
 | `poll error: telegram getUpdates: 401` | Token invalid/revoked | Recreate token in @BotFather |
 | Replies stop mid-conversation | Agent error | Check dsh logs; the error is forwarded to the chat with `⚠️ Agent error:` |
+| Replies contain literal `<tool_calls>` blocks that never execute | Agent created without composing an agent preset (stale build) | Rebuild: `pnpm run build`; restart dsh. v0.1.0 composes the profile's default preset (`agentPreset`) at agent creation |
 | Long poll spam in logs | Network to `api.telegram.org` blocked/unstable | Ensure the machine can reach `api.telegram.org` (proxy env vars are respected by Node `fetch`); the plugin backs off automatically |
 | `cannot get property "agents" without inject` | Plugin loaded without `inject` metadata (stale build) | Rebuild: `pnpm run build`; verify the installed `lib/index.js` is fresh |
 

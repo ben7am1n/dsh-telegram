@@ -31,6 +31,12 @@ export interface TelegramConfig {
   model?: string
   /** Working directory for created agents. */
   cwd?: string
+  /**
+   * Agent preset to compose for created agents. Absent uses the deployment's
+   * configured default (e.g. the Web profile's `standard`, or a user default
+   * such as `data-analysis`), which decides the tool catalog the agent gets.
+   */
+  agentPreset?: string
   /** Long-poll timeout in seconds (Telegram max 50). */
   pollTimeoutSeconds?: number
 }
@@ -41,6 +47,7 @@ export const Config: Schema<TelegramConfig> = Schema.object({
   provider: Schema.string(),
   model: Schema.string(),
   cwd: Schema.string(),
+  agentPreset: Schema.string(),
   pollTimeoutSeconds: Schema.number().default(25),
 })
 
@@ -128,6 +135,38 @@ export function apply(ctx: Context, config: TelegramConfig): void {
       .catch(() => undefined)
   }
 
+  /**
+   * Resolve the agent preset this chat's agent should be composed from, and
+   * the factory `setup` that mounts it under the agent's scope.
+   *
+   * Web sessions get their tool catalog from an agent preset: the Web profile
+   * disables the host's agent-plane tool rows (bash, web search, skills, …)
+   * and exposes them only through the preset roster (`dsh-agent-presets`,
+   * default `standard`). A session that joins no preset sees the empty global
+   * layer — no tools at all — which made Telegram agents reply with literal
+   * `<tool_calls>` text that never executed. Mirroring the api-proxy's
+   * `composeAgent`, the preset id is resolved BEFORE creation so the session
+   * header records it, and mounting happens in `setup`, where a failure rolls
+   * the whole creation back. Deployments without a preset roster (tools live
+   * in the host composition) compose nothing and keep the pre-preset shape.
+   */
+  const composeAgentPreset = async (): Promise<{
+    agentPreset?: string
+    setup?: (agentCtx: Context) => Promise<void>
+  }> => {
+    const presets = ctx.get('agentPresets') as
+      | { resolve(id?: string): Promise<{ id: string }>; mount(agentCtx: Context, id: string): Promise<unknown> }
+      | undefined
+    if (presets === undefined) return {}
+    const resolved = await presets.resolve(config.agentPreset)
+    return {
+      agentPreset: resolved.id,
+      setup: async (agentCtx) => {
+        await presets.mount(agentCtx, resolved.id)
+      },
+    }
+  }
+
   const ensureSession = async (chatId: number): Promise<ChatSession> => {
     const existing = sessions.get(chatId)
     if (existing !== undefined) return existing
@@ -135,14 +174,19 @@ export function apply(ctx: Context, config: TelegramConfig): void {
     const agentOptions: Record<string, string> = {}
     if (config.provider !== undefined) agentOptions.provider = config.provider
     if (config.model !== undefined) agentOptions.model = config.model
+    const { agentPreset, setup } = await composeAgentPreset()
     const handle = await agents.create({
       sessionId,
-      meta: { cwd: config.cwd ?? process.cwd() },
+      meta: {
+        cwd: config.cwd ?? process.cwd(),
+        ...(agentPreset === undefined ? {} : { agentPreset }),
+      },
       agentOptions,
+      ...(setup === undefined ? {} : { setup }),
     })
     const record: ChatSession = { chatId, agent: handle.agent, dispose: () => handle.dispose() }
     sessions.set(chatId, record)
-    logger.info(`dsh-telegram: created agent ${sessionId} for chat ${chatId}`)
+    logger.info(`dsh-telegram: created agent ${sessionId} for chat ${chatId}${agentPreset === undefined ? '' : ` (preset ${agentPreset})`}`)
     return record
   }
 
